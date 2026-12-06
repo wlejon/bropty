@@ -2,138 +2,23 @@
 
 [![CI](https://github.com/wlejon/bropty/actions/workflows/ci.yml/badge.svg)](https://github.com/wlejon/bropty/actions/workflows/ci.yml)
 
-**bropty** is a headless terminal library: VT/xterm emulation, the cell grid
-and scrollback a renderer reads, and the PTY plumbing that feeds it. It has no
-rendering, windowing or scripting dependencies (no bro, no bronze); it is pure
-C++20 with its own CMake and ctest suite.
+Headless C++20 terminal library: VT/xterm emulation, cell grid and scrollback, inline image protocols, input encoders, and cross-platform PTY plumbing. Zero rendering, windowing, or scripting dependencies.
 
-In the [Bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md),
-bropty sits in the terminal layer: bro links it to power
-the `<terminal>` element and the terminal app in
-[helmapps](https://github.com/wlejon/helmapps), and [bromux](https://github.com/wlejon/bromux) uses it for
-session PTY and emulator management. It can also be embedded directly into any
-standalone C++20 terminal emulator, multiplexer, or headless test harness.
+Part of the [Bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md), powering `<terminal>` in `bro`, the terminal app in [helmapps](https://github.com/wlejon/helmapps), and [bromux](https://github.com/wlejon/bromux) sessions.
 
-The one ecosystem sibling bropty uses is [brosearch](https://github.com/wlejon/brosearch),
-for regex scrollback search (see [Building and embedding](#building-and-embedding)).
+Embeds standalone into any C++20 emulator, multiplexer, or test harness. The only sibling dependency is [brosearch](https://github.com/wlejon/brosearch) for regex scrollback search.
 
-## Platforms
-
-Platform support is verified in continuous integration across GCC, Clang, and MSVC:
-
-| Platform | Compiler | PTY Backend | Emulation & Graphics |
-|----------|----------|-------------|----------------------|
-| **Linux** (x86-64, AArch64) | GCC 12+, Clang 16+ | POSIX PTY with supervisor clone process | Full VT/xterm, Kitty keyboard, Kitty graphics, Sixel, iTerm2 |
-| **Windows** (x86-64) | MSVC 2022+ | ConPTY with job object process tree | Full VT/xterm, Kitty keyboard, captured image replay |
-| **macOS** (Apple Silicon, Intel) | Apple Clang | POSIX PTY with kqueue exit watches | Full VT/xterm, Kitty keyboard, Kitty graphics, Sixel, iTerm2 |
-
-### Process tree and exit status
-
-`PtyConfig::process_tree` controls what teardown takes with it:
-- **Windows**: The default, `ProcessTree::Tree`, places the session in a kill-on-close job object so console programs that detach (`DETACHED_PROCESS`, `start /b`) still exit with the session. Programs intended to outlive the terminal must explicitly specify `CREATE_BREAKAWAY_FROM_JOB` (which the job permits). `ProcessTree::Console` restricts teardown to processes attached to the console.
-- **POSIX**: Teardown issues a clean terminal hangup: `SIGHUP` to the foreground process group, followed by `SIGTERM` and `SIGKILL` while the child remains alive. Processes that detached via `setsid()` or opted out via `nohup` survive by design.
-
-Child exit status reporting is resilient against host interference:
-- On **Linux** (x86-64 and AArch64), the child is forked by a dedicated supervisor thread-process (`clone(CLONE_VM)` with no exit signal). As a result, the host's `waitpid(-1)` handler or `SIGCHLD = SIG_IGN` cannot steal the exit status.
-- On **macOS**, a kqueue `NOTE_EXITSTATUS` watch is armed before the child may call `execve()`, preventing exit status races with host reaping.
-- On other POSIX systems, a stolen status gracefully reads as `-1`.
-
-## Layout
-
-| Header | What |
-|--------|------|
-| `bropty/parser.h` | Williams-style VT parser: strict UTF-8 (U+FFFD per maximal subpart) decoded in ground state only, flat CSI params with colon sub-parameter bits, OSC/DCS/SOS/PM/APC strings with bounded size. Feeds a `ParserSink`. |
-| `bropty/terminal.h` | The emulator (`Terminal`) and the embedder interface (`TerminalHost`: replies to the PTY, bell, title/icon, cwd, OSC 52 clipboard, notifications (OSC 9 / 777 / kitty's OSC 99), progress, OSC 133 marks and the command records built from them, palette changes, APC, OSC 22 pointer shapes). |
-| `bropty/cell.h` | 8-byte `Cell` (first code point, width role, cluster/protect bits, style id), per-row sparse `ClusterMap` for multi-code-point graphemes, `RowView`. |
-| `bropty/style.h`, `bropty/color.h` | Interned `Style` (colors, attributes, underline style/color, hyperlink) with a garbage-collected `StyleTable`; `Palette`. |
-| `bropty/grid.h` | Screen storage: contiguous cells plus a row-index map (scrolling rotates indices), per-row flags/clusters, dirty bits. |
-| `bropty/scrollback.h` | History as compactly encoded logical lines in shared arena blocks; capacity in rows at the current width; rewraps on width change without re-encoding. |
-| `bropty/unicode.h` | Unicode 17 widths, UAX #29 grapheme segmentation, emoji properties (tables generated by `tools/gen_unicode.cpp`). |
-| `bropty/position.h` | `RowPos` / `RowRange`: absolute buffer positions (row numbers count from the first row ever stored, so they survive scrolling and eviction; a resize carries them through reflow). |
-| `bropty/row_source.h` | `RowSource`: a buffer seen as absolute rows plus cursor, modes and palette. `Terminal` is one; a client-side mirror of a remote screen can be another (rows it does not hold yet read empty and are asked for with `request_rows`; per-row content serials let readers skip unchanged rows). Selection, search, links and `TerminalView` read only through it. |
-| `bropty/view.h` | `TerminalView`: the renderer-facing state that follows a `Terminal`'s (or any `RowSource`'s) text: a viewport into history that stays on its text, the selection, the search, the hovered link, and frame publishing. |
-| `bropty/graphics.h` | Inline images: the kitty graphics protocol, sixel and iTerm2 (see Graphics below). |
-| `bropty/frame.h` | `Frame` snapshots for a renderer thread: copy-on-write immutable rows (only rows written since the last frame are copied), cursor, modes, palette, highlights (selection, matches, hover) and per-row damage; `FrameChannel`, a lock-free triple-buffered handoff. |
-| `bropty/selection.h` | `Selection`: character / word (configurable word characters) / line / rectangular / OSC 133 zone selection anchored to content (survives scrolling, output and reflow; cleared when the text under it changes); plain-text extraction the way xterm / kitty / Alacritty do it, and styled HTML. |
-| `bropty/search.h` | `Search` over the screen and history with a host-supplied `SearchMatcher` (`LiteralMatcher`, case-insensitive by default, built in): incremental and budgeted, cancellable, matches anchored through output and reflow, next / previous navigation. |
-| `bropty/search_regex.h` | `RegexMatcher`: regex search on brosearch's linear-time engine (Rust `regex` / ripgrep syntax, Unicode classes and case folding); sensitive, insensitive or smart case, whole-word and literal options. `^` / `$` anchor to logical lines, so a match can span soft-wrapped rows; no pattern can take more than linear time. |
-| `bropty/links.h` | URL and path detection over logical lines (wrapped links work), alongside OSC 8 hyperlinks: `link_at`, `links_in_rows`. |
-| `bropty/session.h` | `Session`: a `Terminal` attached to a PTY, sending key / text / paste / mouse / focus input encoded for the terminal's current modes; an output tap (`set_feed_tap`) sees every chunk before the terminal does (recording, mirroring). |
-| `bropty/input.h` | Pure input encoders: kitty keyboard protocol (all five enhancement flags), xterm legacy keys (DECCKM, DECKPAM, DECBKM, Alt/Meta as ESC or 8th bit, the XTMODKEYS resources modifyCursorKeys / modifyFunctionKeys / modifyKeypadKeys / modifyOtherKeys and XTFMTKEYS formatOtherKeys), mouse reports in every tracking mode and encoding, bracketed paste that cannot be terminated from inside, focus reports. |
-| `bropty/pty.h` | ConPTY / POSIX PTY: environment and Windows argument quoting done properly, async-signal-safe POSIX child setup with exec failures reported to `spawn()`, a bounded output buffer that backpressures the child, a bounded input queue (`write` all-or-nothing, `write_some`, `input_space`, a wakeup when it drains), an exit status that polling never consumes, and teardown that cannot hang (output drained while the console closes; SIGHUP, SIGTERM, then SIGKILL; blocked I/O woken; a child that will not die is left to a background reaper). |
-
-### Terminal features & extensions
-
-- **Reflow & clustering**: Resize reflows the primary screen and history as one buffer of logical lines, keeping the cursor (and DECSC-saved cursor) on their characters; the alternate screen is cropped. Mode 2027 grapheme clustering is enabled by default (`TerminalOptions::grapheme_clustering`); VS16 widens and VS15 narrows emoji clusters.
-- **xterm extensions**: DECCOLM (?3, honoured under ?40 with DECNCSM ?95; reported via `TerminalHost::resized_by_application`), XTSAVE / XTRESTORE of DEC private modes, and rectangular operations (DECCRA copies grapheme clusters whole).
-- **Pointer shapes (OSC 22)**: Kitty pointer protocol support: set, push, and pop per screen stack, support/query commands, CSS cursor names with X11 aliases (`Terminal::pointer_shape()`, `TerminalHost::pointer_shape_changed`).
-- **Desktop notifications**: OSC 9, OSC 777, and chunked Kitty OSC 99 delivered through `TerminalHost::notification_ex` with bounded pending chunks.
-- **Shell integration**: OSC 133 marks populate `Terminal::commands()`, tracking `CommandRecord`s (prompt, input, output, command line, exit code). Positions survive scrolling, output eviction, and reflow.
-- **Theme management**: `Terminal::set_base_palette` installs host themes, which OSC 104, OSC 110-112, and RIS reset to.
-
-## Graphics
-
-bropty accepts the kitty graphics protocol (transmission, placements, Unicode placeholders, animation), sixel and iTerm2 inline images (OSC 1337); `GraphicsOptions` turns each on or off and bounds what a program may send.
-
-- **Where images live.** Kitty placements are overlays anchored to an absolute cell: they scroll with the text, reflow with their top-left character and are evicted with it. Sixel and iTerm2 images, and kitty Unicode placeholders, are *cells* holding U+10EEEE, so they behave as text does: overwritten, erased, scrolled into history and reflowed with it. Selection and copy skip those cells (an image is not text); a row of only image cells copies as an empty line.
-- **Rendering.** `Frame::images` lists every image visible in a `TerminalView`'s viewport, already in viewport cells, with its pixel source rectangle. Pixels are decoded once into immutable shared RGBA buffers (`ImagePixels`); upload each once, keyed by its `serial`.
-- **The host's part.** `set_cell_pixel_size()` gives the cell size images are laid out with (a fallback applies until it is set). PNG and other compressed formats go through `TerminalHost::decode_image`; sixel, raw RGB(A) and kitty's zlib compression are decoded in-tree. Animations advance when the host calls `advance_animations(now_ms)`, which says when to call it next.
-- **Safety.** Decoded pixels per terminal (least-recently-used images go first), image dimensions, transmission sizes, placements and frames are all bounded. Kitty file, temp-file and shared-memory transmission are off by default, so a program on the far side of an ssh connection cannot read local files.
-
-## Building and embedding
-
-### Dependencies
-
-bropty requires [brosearch](https://github.com/wlejon/brosearch) for linear-time regex scrollback search. There are no submodules; CMake resolves `brosearch` through `cmake/bro_deps.cmake`, in this order:
-1. An existing `brosearch` target already configured by a parent build (e.g. in `bro`).
-2. A working tree at `../brosearch` beside the top-level project (or `-DFETCHCONTENT_SOURCE_DIR_BROSEARCH=<path>`).
-3. The commit `CMakeLists.txt` pins, fetched from GitHub at configure.
-
-### Standalone build
-
-```bash
-git clone https://github.com/wlejon/bropty
-cd bropty
-
-# Linux / macOS (Ninja)
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-
-# Windows (MSVC / Visual Studio 2022)
-cmake -B build
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-```
-
-### Embedding in a CMake project
-
-Consumers embed bropty via `add_subdirectory()` (bro-ecosystem projects declare it with `bro_dependency(bropty ...)`) and link against `bropty::bropty`; bropty brings brosearch itself unless the consumer already added it.
-
-```cmake
-add_subdirectory(path/to/bropty)
-
-target_link_libraries(my_terminal PRIVATE bropty::bropty)
-```
-
-Configuration options:
-- `BROPTY_BUILD_TESTS`: Build test suite (defaults to `ON` when top-level, `OFF` when embedded via `add_subdirectory`).
-- `BROPTY_BUILD_TOOLS`: Build offline tools such as `bropty_gen_unicode` (default `OFF`).
-- `BROPTY_COVERAGE`: Build with gcov coverage instrumentation on GCC/Clang (default `OFF`).
-
-## API overview
+## Quick Start
 
 ```cpp
 #include <bropty/session.h>
 #include <iostream>
 
 int main() {
-    bropty::TerminalOptions opts;
-    opts.cols = 80;
-    opts.rows = 24;
+    bropty::TerminalOptions opts{.cols = 80, .rows = 24};
     bropty::Session session(opts);
 
-    std::shared_ptr<bropty::IPtyProcess> pty = bropty::create_pty();
+    auto pty = bropty::create_pty();
     bropty::PtyConfig config;
 #if defined(_WIN32)
     config.command = "cmd.exe";
@@ -148,51 +33,63 @@ int main() {
     session.attach_pty(pty);
 
     while (!pty->eof()) {
-        // Feed PTY output to emulator within an execution time budget (~4ms).
-        // Application replies are directed back into the PTY.
-        session.update();
-
+        session.update();  // budgeted (~4ms) PTY feed; replies routed back to PTY
         const bropty::Terminal& t = session.terminal();
         for (int y = 0; y < t.rows(); ++y) {
-            bropty::RowView row = t.row(y);  // cells, styles, grapheme clusters, dirty flags
-            (void)row;                       // pass to renderer (e.g. Skia, DirectWrite, HarfBuzz)
+            bropty::RowView row = t.row(y);  // cells, styles, clusters, dirty flags
+            (void)row;
         }
     }
 }
 ```
 
-## Tests
+## Highlights
 
-Every test is a real ctest executable whose exit status reflects check failures (no `assert()` reliance; failures are caught in Release builds).
+- **VT/xterm emulation**: Williams-style parser with strict UTF-8, Unicode 17 grapheme clustering (Mode 2027), logical-line reflow across screen and scrollback, OSC 133 shell marks, OSC 22 pointer shapes, and OSC 9/777/99 notifications.
+- **Inline graphics**: Kitty graphics protocol (transmission, placements, Unicode placeholders, animation), Sixel, and iTerm2 (OSC 1337) with bounded memory and safe SSH defaults.
+- **Input encoding**: Kitty keyboard protocol (all 5 enhancement flags), xterm legacy/`XTMODKEYS` modes, full mouse encodings, safe bracketed paste, and focus reporting.
+- **Renderer-ready snapshots**: Copy-on-write `Frame` snapshots via a lock-free triple-buffered `FrameChannel`, plus `RowSource`-backed `TerminalView`, selection, links, and linear-time regex search.
+- **Resilient PTYs**: POSIX PTY (Linux `clone(CLONE_VM)` supervisor, macOS kqueue exit watches) and Windows ConPTY (kill-on-close job objects) with backpressured I/O and non-hanging teardown.
 
-### Test breakdown
+## Building
 
-| Category | Test Executables | What is Tested |
-|----------|------------------|----------------|
-| **Parser & Emulation** | `test_parser`, `test_screen`, `test_unicode_print`, `test_replies`, `test_reflow`, `test_scrollback`, `test_ring_buffer`, `test_xterm_modes`, `test_osc_ext`, `test_commands`, `test_terminal_settings` | VT state machine, UTF-8 ground state decode, CSI/OSC handlers, cursor addressing, logical line reflow, ring buffers, DEC private modes, shell integration records. |
-| **Input Encoders** | `test_keys_kitty`, `test_keys_legacy`, `test_mouse`, `test_paste_focus`, `test_input_session` | Kitty keyboard protocol flags, xterm modifyOtherKeys/legacy modes, mouse tracking encodings (SGR, normal), bracketed paste, focus reporting. |
-| **PTY & Process Lifecycle** | `test_pty_unit`, `test_pty`, `test_pty_teardown`, `test_pty_lifecycle`, `test_pty_foreground`, `test_pty_conpty_replies` (Windows) | Spawning real processes and shells using `pty_child` test helper, signal handling (SIGHUP, SIGTERM, SIGKILL), job object cleanups, ConPTY queries. |
-| **Oracles & Conformance** | `test_unicode`, `test_vterm_diff` | Official Unicode 17 `GraphemeBreakTest.txt` break points; differential oracle stream fuzzing against vendored libvterm comparing cells, cursor, and scrollback. |
-| **Renderer Views & Frames** | `test_selection`, `test_search`, `test_links`, `test_row_source`, `test_row_numbers`, `test_clipboard`, `test_frame`, `test_anchor_props`, `test_frame_stress` | Text selections (word/line/box/OSC 133), regex search anchoring through scroll/reflow, link detection, triple-buffered lock-free frame handoff under thread contention. |
-| **Inline Images** | `test_image_codecs`, `test_kitty_graphics`, `test_kitty_anim`, `test_sixel`, `test_image_anchor`, `test_iterm_images`, `test_image_programs` | Sixel decoding, Kitty transmission/placements/animation, iTerm2 OSC 1337 images, cell anchoring, and replay of real program captures. |
-| **Benchmarks** | `bench_throughput`, `bench_pty` | Parse/emulate MB/s throughput across realistic text corpora (validates screen state); standalone PTY transport benchmarks. |
+Tested in CI on Linux (GCC 12+, Clang 16+), Windows (MSVC 2022+), and macOS (Apple Clang). There are no git submodules; CMake resolves `brosearch` via `cmake/bro_deps.cmake` (existing target, `../brosearch`, or fetched at configure).
 
-### CI skips and environment requirements
+```bash
+# Linux / macOS (Ninja)
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
 
-- **`test_image_programs`**:
-  - Replay of captured protocol streams under `tests/data/images/programs/` runs on all platforms without dependencies.
-  - Live execution of external CLI image tools (`kitten icat`, `img2sixel`, `chafa`) runs only on POSIX systems where those binaries are detected in `PATH`; uninstalled tools are reported as skipped.
-  - Live execution is skipped entirely on Windows: ConPTY intercepts and redraws child terminal output rather than passing raw image escape sequences through.
-- **`test_vterm_diff`**:
-  - Fuzzed random VT byte sequences outside libvterm's defined behavior are marked as skipped (`kSkip`); the test asserts that skips do not exceed 2% of total runs.
-- **Windows desktop heap locking**:
-  - On Windows CI, process tests (`test_pty`, `test_pty_teardown`, etc.) are serialized using a ctest `RESOURCE_LOCK conpty` because each ConPTY instance allocates a console on the desktop heap. Non-PTY tests continue running in parallel.
+# Windows (MSVC / Visual Studio 2022)
+cmake -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+### Embedding in CMake
+
+Link `bropty::bropty` via `add_subdirectory()` (or `bro_dependency(bropty ...)` in Bro projects); bropty pulls in `brosearch` automatically unless already present:
+
+```cmake
+add_subdirectory(path/to/bropty)
+target_link_libraries(my_terminal PRIVATE bropty::bropty)
+```
+
+CMake options:
+- `BROPTY_BUILD_TESTS`: Build the ctest suite (`ON` top-level, `OFF` embedded).
+- `BROPTY_BUILD_TOOLS`: Build offline tools such as `bropty_gen_unicode` (`OFF`).
+- `BROPTY_COVERAGE`: Enable gcov coverage on GCC/Clang (`OFF`).
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md) — full header reference, VT/xterm extensions, inline image protocols, keyboard/input encoders, PTY/ConPTY internals, and test suite breakdown.
 
 ## License
 
-MIT; see [LICENSE](LICENSE). Test-only references vendored under `tests/third_party/` are built only into test binaries and never linked into the library:
-- [libvterm](https://github.com/neovim/libvterm) 0.3.3 (MIT, Paul Evans) for the differential oracle.
-- [libsixel](https://github.com/libsixel/libsixel) (MIT) reference decoder.
-- [stb_image and stb_image_write](https://github.com/nothings/stb) (Public Domain / MIT).
+MIT; see [LICENSE](LICENSE). Test-only code vendored under `tests/third_party/` is never linked into the library:
 
-`tests/data/GraphemeBreakTest.txt` is distributed under the [Unicode License v3](https://www.unicode.org/license.txt).
+- [libvterm](https://github.com/neovim/libvterm) 0.3.3 (MIT, Paul Evans) — differential oracle.
+- [libsixel](https://github.com/libsixel/libsixel) (MIT) — reference decoder.
+- [stb_image / stb_image_write](https://github.com/nothings/stb) (Public Domain / MIT).
+- `tests/data/GraphemeBreakTest.txt` — [Unicode License v3](https://www.unicode.org/license.txt).
