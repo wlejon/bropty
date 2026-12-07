@@ -6,7 +6,7 @@ Headless C++20 terminal library: VT/xterm emulation, cell grid and scrollback, i
 
 Part of the [Bro ecosystem](https://github.com/wlejon/bro/blob/main/docs/ecosystem.md), powering `<terminal>` in `bro`, the terminal app in [helmapps](https://github.com/wlejon/helmapps), and [bromux](https://github.com/wlejon/bromux) sessions.
 
-Embeds standalone into any C++20 emulator, multiplexer, or test harness. The only sibling dependency is [brosearch](https://github.com/wlejon/brosearch) for regex scrollback search.
+Embeds standalone into any C++20 emulator, multiplexer, or test harness. Its direct sibling dependency is [brosearch](https://github.com/wlejon/brosearch) for regex scrollback search (which transitively pulls in [brass](https://github.com/wlejon/brass) for DFA JIT compilation).
 
 ## Quick Start
 

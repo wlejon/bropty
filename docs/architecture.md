@@ -24,6 +24,9 @@ Technical reference for bropty's VT/xterm emulation, headers, inline image proto
 | `bropty/links.h` | URL and path detection across logical lines (supporting wrapped links) alongside OSC 8 hyperlinks: `link_at` and `links_in_rows`. |
 | `bropty/session.h` | `Session`: couples a `Terminal` with a PTY, encoding key, text, paste, mouse, and focus input for current terminal modes. Includes an output tap (`set_feed_tap`) that sees every chunk before the terminal does for recording or mirroring. |
 | `bropty/input.h` | Pure input encoders (see [Input & Keyboard Protocols](#input--keyboard-protocols)). |
+| `bropty/modes.h` | Terminal mode flags (`Modes`), cursor shapes, and mouse tracking/encoding enums shared by `Terminal`, `RowSource`, and `TerminalView`. |
+| `bropty/ring_buffer.h` | Thread-safe bounded `ByteRingBuffer` with blocking, timed, and non-blocking reads/writes for PTY backpressure. |
+| `bropty/version.h` | Compile-time version macros (`BROPTY_VERSION_*`) and runtime version queries. |
 | `bropty/pty.h` | ConPTY and POSIX PTY process transport (see [PTY & Process Lifecycle](#pty--process-lifecycle)). |
 
 ## VT / xterm Emulation & Extensions
@@ -92,7 +95,7 @@ bropty requires [brosearch](https://github.com/wlejon/brosearch) for linear-time
 
 1. An existing `brosearch` target already configured by a parent superbuild (e.g., `bro`).
 2. A sibling working tree at `../brosearch` (or `-DFETCHCONTENT_SOURCE_DIR_BROSEARCH=<path>`).
-3. The commit pinned in `CMakeLists.txt`, fetched from GitHub at configure time.
+3. The head of `brosearch`'s `main` branch, fetched from GitHub at configure time.
 
 ### CMake options
 
@@ -114,7 +117,7 @@ Every test is a real ctest executable whose exit status reflects check failures 
 | **Oracles & Conformance** | `test_unicode`, `test_vterm_diff` | Official Unicode 17 `GraphemeBreakTest.txt` break points; differential stream fuzzing against vendored libvterm comparing cells, cursor, and scrollback |
 | **Views & Frames** | `test_selection`, `test_search`, `test_links`, `test_row_source`, `test_row_numbers`, `test_clipboard`, `test_frame`, `test_anchor_props`, `test_frame_stress` | Character/word/line/box/OSC 133 selection, regex search anchoring through scroll/reflow, link detection, lock-free triple-buffered frame handoff under contention |
 | **Inline Images** | `test_image_codecs`, `test_kitty_graphics`, `test_kitty_anim`, `test_sixel`, `test_image_anchor`, `test_iterm_images`, `test_image_programs` | Sixel decoding, Kitty transmission/placements/animation, iTerm2 OSC 1337 images, cell anchoring, replay of real program captures |
-| **Benchmarks** | `bench_throughput`, `bench_pty` | Parse/emulate MB/s throughput over realistic text corpora with screen validation; standalone PTY transport benchmarks |
+| **Benchmarks** | `bench_throughput` (ctest), `bench_pty` (built, not a ctest) | Parse/emulate MB/s throughput over realistic text corpora with screen validation; standalone PTY transport benchmark (not registered with ctest) |
 
 ### CI skips & environment notes
 
