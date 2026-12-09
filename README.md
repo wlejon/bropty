@@ -18,7 +18,7 @@ int main() {
     bropty::TerminalOptions opts{.cols = 80, .rows = 24};
     bropty::Session session(opts);
 
-    auto pty = bropty::create_pty();
+    std::shared_ptr<bropty::IPtyProcess> pty = bropty::create_pty();
     bropty::PtyConfig config;
 #if defined(_WIN32)
     config.command = "cmd.exe";
@@ -77,7 +77,7 @@ target_link_libraries(my_terminal PRIVATE bropty::bropty)
 ```
 
 CMake options:
-- `BROPTY_BUILD_TESTS`: Build the ctest suite (`ON` top-level, `OFF` embedded).
+- `BROPTY_BUILD_TESTS`: Build the ctest suite (`ON` by default; skipped when embedded unless `BRO_BUILD_TESTS=ON`).
 - `BROPTY_BUILD_TOOLS`: Build offline tools such as `bropty_gen_unicode` (`OFF`).
 - `BROPTY_COVERAGE`: Enable gcov coverage on GCC/Clang (`OFF`).
 
