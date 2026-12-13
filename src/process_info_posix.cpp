@@ -119,7 +119,15 @@ bool describe_process(int64_t pid, ProcessInfo& out) {
     }
     if (read_file(dir + "/comm", comm) && !comm.empty() && comm.back() == '\n') comm.pop_back();
     std::string raw;
-    if (read_file(dir + "/cmdline", raw)) {
+    bool have_cmdline = read_file(dir + "/cmdline", raw);
+    // A process in execve has its new executable before its new arguments:
+    // its cmdline reads empty for a moment. It has an exe (a kernel thread
+    // has none), so wait out that moment rather than report no command line.
+    for (int tries = 0; have_cmdline && raw.empty() && !out.path.empty() && tries < 20; ++tries) {
+        usleep(500);
+        have_cmdline = read_file(dir + "/cmdline", raw);
+    }
+    if (have_cmdline) {
         size_t start = 0;
         for (size_t i = 0; i <= raw.size(); ++i) {
             if (i == raw.size() || raw[i] == '\0') {
