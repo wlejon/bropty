@@ -311,6 +311,29 @@ bool PtyPosix::spawn(const PtyConfig& config) {
         return fail(errno_text("pipe", e));
     }
 
+    // Ensure slave and errpipe[1] stay above stdio FDs (0..2) so child dup2()
+    // cannot clobber errpipe[1] or leave FD_CLOEXEC on an inherited stdio FD.
+    auto lift_fd = [](int& fd) -> bool {
+        if (fd >= 3) return true;
+        int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (moved < 0) return false;
+        ::close(fd);
+        fd = moved;
+        return true;
+    };
+    if (!lift_fd(slave) || !lift_fd(errpipe[1])) {
+        int e = errno;
+        ::close(slave);
+        close_fd(master_);
+        close_fd(errpipe[0]);
+        close_fd(errpipe[1]);
+        close_fd(wake_[0]);
+        close_fd(wake_[1]);
+        close_fd(wait_wake_[0]);
+        close_fd(wait_wake_[1]);
+        return fail(errno_text("fcntl", e));
+    }
+
     sigset_t all, old;
     sigfillset(&all);
     // Block signals across fork so no host handler runs in the child before

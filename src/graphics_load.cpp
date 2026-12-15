@@ -177,25 +177,29 @@ bool read_shared_memory(const std::string& name, const KittyCommand& c, size_t c
         return false;
     }
     struct stat st {};
-    bool ok = ::fstat(fd, &st) == 0;
+    bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::getuid();
+    bool owned = ok;
     uint64_t n = 0;
     if (ok) ok = span_of(uint64_t(st.st_size), c, cap, n, error);
-    else error = "EBADF:Failed to stat shared memory";
+    else error = "EPERM:Invalid shared memory object";
     if (ok && n) {
-        void* m = ::mmap(nullptr, size_t(st.st_size), PROT_READ, MAP_SHARED, fd, 0);
-        if (m == MAP_FAILED) {
+        out.resize(size_t(n));
+        size_t got = 0;
+        while (got < n) {
+            const ssize_t r = ::pread(fd, out.data() + got, size_t(n) - got, off_t(c.offset + got));
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;
+            got += size_t(r);
+        }
+        if (got != n) {
             ok = false;
-            error = "EBADF:Failed to map shared memory";
-        } else {
-            const auto* b = static_cast<const uint8_t*>(m) + c.offset;
-            out.assign(b, b + n);
-            ::munmap(m, size_t(st.st_size));
+            error = "EBADF:Failed to read shared memory";
         }
     } else if (ok) {
         out.clear();
     }
     ::close(fd);
-    ::shm_unlink(name.c_str());  // the terminal owns the object once it is sent
+    if (owned) ::shm_unlink(name.c_str());  // only unlink objects verified to belong to this user
     return ok;
 #endif
 }
@@ -203,10 +207,16 @@ bool read_shared_memory(const std::string& name, const KittyCommand& c, size_t c
 } // namespace
 
 bool acceptable_temp_file(const std::string& path) {
-    if (path.find("tty-graphics-protocol") == std::string::npos) return false;
+    if (path.empty() || path.find('\0') != std::string::npos) return false;
+#if !defined(_WIN32)
+    struct stat lst {};
+    if (::lstat(path.c_str(), &lst) != 0 || !S_ISREG(lst.st_mode) || lst.st_uid != ::getuid()) return false;
+#endif
     std::error_code ec;
     const fs::path real = fs::weakly_canonical(utf8_path(path), ec);
     if (ec) return false;
+    const std::string base = generic_utf8(real.filename());
+    if (base.find("tty-graphics-protocol") == std::string::npos) return false;
     std::vector<fs::path> dirs;
 #if !defined(_WIN32)
     dirs.emplace_back("/tmp");
@@ -252,8 +262,15 @@ bool read_medium(const KittyCommand& c, std::vector<uint8_t>& data, const Graphi
             return false;
         }
         const bool ok = read_file(name, c, o.max_transmission_bytes, out, error);
+#if !defined(_WIN32)
+        struct stat lst {};
+        if (::lstat(name.c_str(), &lst) == 0 && S_ISREG(lst.st_mode) && lst.st_uid == ::getuid()) {
+            ::unlink(name.c_str());
+        }
+#else
         std::error_code ec;
         fs::remove(utf8_path(name), ec);
+#endif
         if (!ok) return false;
         break;
     }

@@ -65,7 +65,10 @@ public:
     void wait() override;
     bool wait_for(std::chrono::milliseconds timeout) override;
 
-    void set_wakeup(std::function<void()> fn) override { wakeup_ = std::move(fn); }
+    void set_wakeup(std::function<void()> fn) override {
+        std::lock_guard<std::mutex> lk(wakeup_mu_);
+        wakeup_ = std::move(fn);
+    }
     ByteRingBuffer& ring_buffer() override { return *ring_; }
 
 protected:
@@ -78,7 +81,12 @@ protected:
     void deliver_output(const void* data, size_t n);
     void output_finished();
     void notify() {
-        if (wakeup_) wakeup_();
+        std::function<void()> fn;
+        {
+            std::lock_guard<std::mutex> lk(wakeup_mu_);
+            fn = wakeup_;
+        }
+        if (fn) fn();
     }
 
     // Writer thread: wait for queued input (appended to `out`, at most
@@ -97,6 +105,7 @@ protected:
     std::shared_ptr<ExitState> exit_ = std::make_shared<ExitState>();
     std::atomic<bool> output_done_{false};
     bool spawned_{false};
+    mutable std::mutex wakeup_mu_;
     std::function<void()> wakeup_;
 
 private:

@@ -32,6 +32,8 @@ void Terminal::sixel_finish() {
     // With shared registers (?1070 reset) the image's definitions persist.
     if (!modes_.sixel_private_colors) g.sixel_shared = d->registers();
     if (d->empty()) return;
+    const uint64_t bytes = uint64_t(d->width()) * uint64_t(d->height()) * 4u;
+    if (bytes == 0 || (g.options().storage_limit > 0 && bytes > g.options().storage_limit)) return;
     auto img = std::make_unique<Image>();
     img->source = ImageSource::Sixel;
     img->width = d->width();
