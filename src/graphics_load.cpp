@@ -176,12 +176,37 @@ bool read_shared_memory(const std::string& name, const KittyCommand& c, size_t c
         error = "EBADF:Failed to open shared memory";
         return false;
     }
+    // A POSIX shared memory object is, on Linux, a tmpfs file: regular, and
+    // read with pread (a mapping would SIGBUS if the sender truncated it
+    // meanwhile). On macOS fstat gives it no file type at all and only mmap
+    // reads it (pread fails, ESPIPE); it can be sized only once, so a mapping
+    // of it cannot be cut short under the read.
     struct stat st {};
-    bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::getuid();
+    bool ok = ::fstat(fd, &st) == 0 && st.st_uid == ::getuid();
+#if defined(__APPLE__)
+    ok = ok && ((st.st_mode & S_IFMT) == 0 || S_ISREG(st.st_mode));
+#else
+    ok = ok && S_ISREG(st.st_mode);
+#endif
     bool owned = ok;
     uint64_t n = 0;
     if (ok) ok = span_of(uint64_t(st.st_size), c, cap, n, error);
     else error = "EPERM:Invalid shared memory object";
+#if defined(__APPLE__)
+    if (ok && n) {
+        void* m = ::mmap(nullptr, size_t(st.st_size), PROT_READ, MAP_SHARED, fd, 0);
+        if (m == MAP_FAILED) {
+            ok = false;
+            error = "EBADF:Failed to map shared memory";
+        } else {
+            const auto* b = static_cast<const uint8_t*>(m) + c.offset;
+            out.assign(b, b + n);
+            ::munmap(m, size_t(st.st_size));
+        }
+    } else if (ok) {
+        out.clear();
+    }
+#else
     if (ok && n) {
         out.resize(size_t(n));
         size_t got = 0;
@@ -198,6 +223,7 @@ bool read_shared_memory(const std::string& name, const KittyCommand& c, size_t c
     } else if (ok) {
         out.clear();
     }
+#endif
     ::close(fd);
     if (owned) ::shm_unlink(name.c_str());  // only unlink objects verified to belong to this user
     return ok;
