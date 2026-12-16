@@ -28,7 +28,19 @@
 #include <sched.h>
 #endif
 
-#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+// The Linux CLONE_VM supervisor shares the calling thread's TLS (%fs) without
+// CLONE_SETTLS, so sanitizer instrumentation (TSan/ASan/MSan) inside it would
+// concurrently corrupt the caller's thread-local sanitizer state. Fall back to
+// fork() under sanitizers.
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+#define BROPTY_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
+#define BROPTY_SANITIZED 1
+#endif
+#endif
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && !defined(BROPTY_SANITIZED)
 #define BROPTY_SUPERVISOR 1
 #include <sys/prctl.h>
 #endif
