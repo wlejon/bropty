@@ -104,6 +104,11 @@ struct Handle {
         if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h);
         h = v;
     }
+    HANDLE release() {
+        HANDLE v = h;
+        h = nullptr;
+        return v;
+    }
     explicit operator bool() const { return h && h != INVALID_HANDLE_VALUE; }
 };
 
@@ -158,54 +163,64 @@ private:
 bool PtyWin::spawn(const PtyConfig& config) {
     if (!begin_spawn(config)) return false;
 
-    Handle in_read, out_write;
-    if (!CreatePipe(&in_read.h, &in_write_.h, nullptr, 0)) return fail(system_error("CreatePipe"));
-    if (!CreatePipe(&out_read_.h, &out_write.h, nullptr, 0)) return fail(system_error("CreatePipe"));
+    Handle in_read, in_write, out_read, out_write, job, stop_event;
+    auto abort_spawn = [&](const std::string& msg) {
+        in_write.reset();
+        out_read.reset();
+        close_console();
+        in_read.reset();
+        out_write.reset();
+        job.reset();
+        stop_event.reset();
+        return fail(msg);
+    };
+
+    if (!CreatePipe(&in_read.h, &in_write.h, nullptr, 0)) return abort_spawn(system_error("CreatePipe"));
+    if (!CreatePipe(&out_read.h, &out_write.h, nullptr, 0)) return abort_spawn(system_error("CreatePipe"));
 
     HRESULT hr = CreatePseudoConsole(coord_of(config.size), in_read.h, out_write.h, 0, &hpc_);
     if (FAILED(hr)) {
         hpc_ = nullptr;
-        return fail(system_error("CreatePseudoConsole", DWORD(hr)));
+        return abort_spawn(system_error("CreatePseudoConsole", DWORD(hr)));
     }
 
     // The process tree lives in a job: kill-on-close (a crashed host leaks
     // nothing), breakaway permitted only to processes that ask for it.
     if (config.process_tree == PtyConfig::ProcessTree::Tree) {
-        job_.reset(CreateJobObjectW(nullptr, nullptr));
-        if (!job_) {
-            close_console();
-            return fail(system_error("CreateJobObject"));
-        }
+        job.reset(CreateJobObjectW(nullptr, nullptr));
+        if (!job) return abort_spawn(system_error("CreateJobObject"));
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim{};
         lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        if (!SetInformationJobObject(job_.h, JobObjectExtendedLimitInformation, &lim, sizeof lim)) {
-            close_console();
-            return fail(system_error("SetInformationJobObject"));
+        if (!SetInformationJobObject(job.h, JobObjectExtendedLimitInformation, &lim, sizeof lim)) {
+            return abort_spawn(system_error("SetInformationJobObject"));
         }
     }
-    const DWORD nattrs = job_ ? 2 : 1;
+    const DWORD nattrs = job ? 2 : 1;
     SIZE_T attr_bytes = 0;
     InitializeProcThreadAttributeList(nullptr, nattrs, 0, &attr_bytes);
+    if (attr_bytes == 0) return abort_spawn(system_error("InitializeProcThreadAttributeList"));
     std::vector<unsigned char> attr_storage(attr_bytes);
     auto* attrs = reinterpret_cast<PPROC_THREAD_ATTRIBUTE_LIST>(attr_storage.data());
     if (!InitializeProcThreadAttributeList(attrs, nattrs, 0, &attr_bytes)) {
-        close_console();
-        return fail(system_error("InitializeProcThreadAttributeList"));
+        return abort_spawn(system_error("InitializeProcThreadAttributeList"));
     }
     if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc_, sizeof(HPCON), nullptr,
                                    nullptr)) {
         DeleteProcThreadAttributeList(attrs);
-        close_console();
-        return fail(system_error("UpdateProcThreadAttribute"));
+        return abort_spawn(system_error("UpdateProcThreadAttribute"));
     }
     // Created inside the job, so not even its first instruction runs outside
     // (no window in which it could spawn something the job misses).
-    HANDLE job_list[1] = {job_.h};
-    if (job_ && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job_list, sizeof job_list,
-                                           nullptr, nullptr)) {
+    HANDLE job_list[1] = {job.h};
+    if (job && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job_list, sizeof job_list,
+                                          nullptr, nullptr)) {
         DeleteProcThreadAttributeList(attrs);
-        close_console();
-        return fail(system_error("UpdateProcThreadAttribute(JOB_LIST)"));
+        return abort_spawn(system_error("UpdateProcThreadAttribute(JOB_LIST)"));
+    }
+    stop_event.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+    if (!stop_event) {
+        DeleteProcThreadAttributeList(attrs);
+        return abort_spawn(system_error("CreateEvent"));
     }
 
     STARTUPINFOEXW si{};
@@ -236,10 +251,13 @@ bool PtyWin::spawn(const PtyConfig& config) {
     DWORD err = GetLastError();
     DeleteProcThreadAttributeList(attrs);
     if (!ok) {
-        close_console();
-        return fail(system_error("CreateProcess", err));
+        return abort_spawn(system_error("CreateProcess", err));
     }
     CloseHandle(pi.hThread);
+    in_write_.reset(in_write.release());
+    out_read_.reset(out_read.release());
+    job_.reset(job.release());
+    stop_event_.reset(stop_event.release());
     process_.reset(pi.hProcess);
     pid_ = int64_t(pi.dwProcessId);
     FILETIME created{}, exited{}, kernel{}, user{};
@@ -249,7 +267,6 @@ bool PtyWin::spawn(const PtyConfig& config) {
     in_read.reset();
     out_write.reset();
 
-    stop_event_.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     spawned_ = true;
     reader_ = std::thread(&PtyWin::reader_main, this);
     writer_ = std::thread(&PtyWin::writer_main, this);

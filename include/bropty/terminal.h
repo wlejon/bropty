@@ -635,6 +635,7 @@ private:
     std::unordered_map<std::string, uint32_t> link_by_id_;
     uint32_t next_link_{1};
     size_t link_sweep_threshold_{1024};
+    size_t link_bytes_{0};
 
     Zone zone_{Zone::None};
     uint64_t change_count_{0};

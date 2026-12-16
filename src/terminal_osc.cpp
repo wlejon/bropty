@@ -277,12 +277,15 @@ void Terminal::osc_palette(std::string_view rest, bool bel) {
 }
 
 void Terminal::osc_hyperlink(std::string_view rest) {
+    constexpr size_t kMaxHyperlinkUri = 8192;
+    constexpr size_t kMaxHyperlinkId = 256;
+    constexpr size_t kMaxHyperlinkBytes = 4u << 20;
     size_t semi = rest.find(';');
     if (semi == std::string_view::npos) return;
     std::string_view params = rest.substr(0, semi);
     std::string_view uri = rest.substr(semi + 1);
     Cursor& c = cur();
-    if (uri.empty()) {
+    if (uri.empty() || uri.size() > kMaxHyperlinkUri) {
         c.pen.link = 0;
         update_pen();
         return;
@@ -294,6 +297,7 @@ void Terminal::osc_hyperlink(std::string_view rest) {
         params = colon == std::string_view::npos ? std::string_view() : params.substr(colon + 1);
         if (kv.substr(0, 3) == "id=") id.assign(kv.substr(3));
     }
+    if (id.size() > kMaxHyperlinkId) id.resize(kMaxHyperlinkId);
     uint32_t link = 0;
     std::string key;
     if (!id.empty()) {
@@ -302,11 +306,21 @@ void Terminal::osc_hyperlink(std::string_view rest) {
         if (it != link_by_id_.end() && links_.count(it->second)) link = it->second;
     }
     if (!link) {
+        const size_t entry_bytes = uri.size() + id.size() + key.size() + sizeof(Hyperlink);
+        if (link_bytes_ + entry_bytes > kMaxHyperlinkBytes) {
+            collect_links();
+            if (link_bytes_ + entry_bytes > kMaxHyperlinkBytes) {
+                c.pen.link = 0;
+                update_pen();
+                return;
+            }
+        }
         do {
             link = next_link_++;
         } while (link == 0 || links_.count(link));
         links_.emplace(link, Hyperlink{id, std::string(uri)});
         if (!key.empty()) link_by_id_[key] = link;
+        link_bytes_ += entry_bytes;
     }
     c.pen.link = link;
     update_pen();

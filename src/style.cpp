@@ -61,6 +61,7 @@ void StyleTable::sweep(const std::vector<uint8_t>& marked) {
         if (!in_use_[id]) continue;
         if (id < marked.size() && marked[id]) continue;
         in_use_[id] = 0;
+        styles_[id] = Style{};
         free_.push_back(id);
     }
     // Trim trailing free ids so the table can shrink after a burst.

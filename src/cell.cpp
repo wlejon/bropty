@@ -21,7 +21,10 @@ std::u32string_view ClusterMap::find(int col) const noexcept {
     return {};
 }
 
+constexpr size_t kMaxClusterTail = 64;
+
 void ClusterMap::set(int col, std::u32string_view tail) {
+    if (tail.size() > kMaxClusterTail) tail = tail.substr(0, kMaxClusterTail);
     auto it = lower(entries_, col);
     if (it != entries_.end() && it->first == col) {
         it->second.assign(tail);
@@ -33,6 +36,7 @@ void ClusterMap::set(int col, std::u32string_view tail) {
 void ClusterMap::append(int col, char32_t cp) {
     auto it = lower(entries_, col);
     if (it != entries_.end() && it->first == col) {
+        if (it->second.size() >= kMaxClusterTail) return;
         it->second.push_back(cp);
     } else {
         entries_.insert(it, {uint16_t(col), std::u32string(1, cp)});

@@ -81,7 +81,9 @@ void Terminal::osc_iterm(std::string_view rest) {
         const size_t colon = rest.find(':');
         if (colon == std::string_view::npos) return;
         args.assign(rest.substr(5, colon - 5));
+        if (parse_args(args).size > g.options().max_transmission_bytes) return;
         if (!detail::base64_decode_append(rest.substr(colon + 1), data)) return;
+        if (data.size() > g.options().max_transmission_bytes) return;
     } else if (rest.substr(0, 14) == "MultipartFile=") {
         up = detail::Graphics::ItermUpload{};
         up.active = true;

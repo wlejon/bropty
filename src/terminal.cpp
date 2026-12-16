@@ -621,14 +621,18 @@ void Terminal::collect_links() {
     }
     scrollback_.collect_links(live);
     std::sort(live.begin(), live.end());
+    size_t total = 0;
     for (auto it = links_.begin(); it != links_.end();) {
         if (!std::binary_search(live.begin(), live.end(), it->first)) {
             if (!it->second.id.empty()) link_by_id_.erase(it->second.id + '\x1f' + it->second.uri);
             it = links_.erase(it);
         } else {
+            const size_t key_bytes = it->second.id.empty() ? 0 : (it->second.id.size() + 1 + it->second.uri.size());
+            total += it->second.uri.size() + it->second.id.size() + key_bytes + sizeof(Hyperlink);
             ++it;
         }
     }
+    link_bytes_ = total;
     link_sweep_threshold_ = std::max<size_t>(1024, links_.size() * 2);
 }
 

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 namespace bropty {
 
@@ -26,7 +27,24 @@ const uint8_t* Scrollback::blob(const Rec& rec) const {
 }
 
 void Scrollback::append_bytes(Rec& rec, const detail::ByteBuf& bytes, bool new_line) {
-    uint32_t add = uint32_t(bytes.size());
+    constexpr size_t kMaxBlockCap = std::numeric_limits<uint32_t>::max();
+    if (bytes.size() > kMaxBlockCap || (!new_line && size_t(rec.bytes) > kMaxBlockCap - bytes.size())) {
+        if (new_line) {
+            if (blocks_.empty()) {
+                Block b;
+                b.cap = uint32_t(kBlockSize);
+                b.data = std::unique_ptr<uint8_t[]>(new uint8_t[b.cap]);
+                blocks_.push_back(std::move(b));
+            }
+            Block& blk = blocks_.back();
+            rec.block = block_base_ + blocks_.size() - 1;
+            rec.offset = blk.used;
+            rec.bytes = 0;
+            blk.live++;
+        }
+        return;
+    }
+    const uint32_t add = uint32_t(bytes.size());
     if (new_line) {
         if (blocks_.empty() || blocks_.back().cap - blocks_.back().used < add) {
             Block b;
@@ -44,8 +62,10 @@ void Scrollback::append_bytes(Rec& rec, const detail::ByteBuf& bytes, bool new_l
     bool at_end = rec.offset + rec.bytes == blk->used;
     if (!at_end || blk->cap - blk->used < add) {
         // Move the line to a fresh block with room to grow.
+        const size_t needed = size_t(rec.bytes) + size_t(add);
+        const size_t grown = needed > kMaxBlockCap / 2 ? kMaxBlockCap : needed * 2;
         Block nb;
-        nb.cap = uint32_t(std::max<size_t>(kBlockSize, 2 * (size_t(rec.bytes) + add)));
+        nb.cap = uint32_t(std::max<size_t>(kBlockSize, grown));
         nb.data = std::unique_ptr<uint8_t[]>(new uint8_t[nb.cap]);
         if (rec.bytes) std::memcpy(nb.data.get(), blk->data.get() + rec.offset, rec.bytes);
         nb.used = rec.bytes;
@@ -97,6 +117,13 @@ void Scrollback::push_row(const Cell* cells, int ncols, uint32_t row_flags, cons
         // The previous row wrapped early for a wide character that has since
         // been overwritten: joining would rewrap this row's start onto it. End
         // the line there so history shows the rows as they were displayed.
+        Rec& prev = recs_.back();
+        prev.flags &= ~kContinued;
+        cache_.erase(prev.seq);
+        cont = false;
+    }
+    if (cont && (size_t(recs_.back().bytes) + scratch_.size() > (size_t(1) << 28) ||
+                 uint64_t(recs_.back().columns) + columns > std::numeric_limits<uint32_t>::max())) {
         Rec& prev = recs_.back();
         prev.flags &= ~kContinued;
         cache_.erase(prev.seq);

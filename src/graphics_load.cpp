@@ -58,6 +58,7 @@ bool span_of(uint64_t object_size, const KittyCommand& c, size_t cap, uint64_t& 
 
 #if !defined(_WIN32)
 bool sensitive(const std::string& real) {
+    if (real.rfind("/dev/shm/", 0) == 0) return false;
     for (const char* p : {"/proc/", "/sys/", "/dev/"})
         if (real.rfind(p, 0) == 0) return true;
     return false;
@@ -65,7 +66,7 @@ bool sensitive(const std::string& real) {
 #endif
 
 bool read_file(const std::string& path, const KittyCommand& c, size_t cap, std::vector<uint8_t>& out,
-               std::string& error) {
+               std::string& error, bool temp_file = false) {
     if (path.empty() || path.find('\0') != std::string::npos) {
         error = "EINVAL:Invalid file path";
         return false;
@@ -108,13 +109,15 @@ bool read_file(const std::string& path, const KittyCommand& c, size_t cap, std::
         error = "EPERM:Refusing to read from a system directory";
         return false;
     }
-    const int fd = ::open(resolved.c_str(), O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK);
+    const int open_flags = O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NONBLOCK | (temp_file ? O_NOFOLLOW : 0);
+    const char* open_target = temp_file ? path.c_str() : resolved.c_str();
+    const int fd = ::open(open_target, open_flags);
     if (fd < 0) {
         error = "EBADF:Failed to open file";
         return false;
     }
     struct stat st {};
-    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (temp_file && st.st_uid != ::getuid())) {
         ::close(fd);
         error = "EBADF:Not a regular file";
         return false;
@@ -287,7 +290,7 @@ bool read_medium(const KittyCommand& c, std::vector<uint8_t>& data, const Graphi
             error = "EPERM:Not a temporary file in a temporary directory";
             return false;
         }
-        const bool ok = read_file(name, c, o.max_transmission_bytes, out, error);
+        const bool ok = read_file(name, c, o.max_transmission_bytes, out, error, true);
 #if !defined(_WIN32)
         struct stat lst {};
         if (::lstat(name.c_str(), &lst) == 0 && S_ISREG(lst.st_mode) && lst.st_uid == ::getuid()) {
@@ -374,7 +377,9 @@ bool decode_kitty_pixels(const KittyCommand& c, std::vector<uint8_t>& data, cons
     const size_t expected = raw ? size_t(c.width) * c.height * bpp : 0;
     if (c.compression == 'z') {
         std::vector<uint8_t> inflated;
-        const size_t cap = raw ? expected : (c.size ? size_t(c.size) : o.max_transmission_bytes);
+        const size_t cap = raw
+            ? expected
+            : (c.size ? std::min<size_t>(size_t(c.size), o.max_transmission_bytes) : o.max_transmission_bytes);
         const InflateStatus s = zlib_inflate(
             std::string_view(reinterpret_cast<const char*>(data.data()), data.size()), inflated, cap);
         // A stream that runs past the image is fine: the image is complete.

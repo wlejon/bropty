@@ -111,6 +111,10 @@ void Terminal::kitty_command(std::string_view payload) {
             }
             return;
         }
+        if (data.size() > g.options().max_transmission_bytes) {
+            kitty_respond(c, c.id, "EFBIG:Transmission is too large");
+            return;
+        }
     }
     kitty_execute(c, data);
 }
